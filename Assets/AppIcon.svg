@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
+     width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <path id="tile" d="M367 96h290c91 0 133 3 180 31 51 30 80 82 87 145 4 29 4 56 4 95v290c0 91-3 133-31 180-30 51-82 80-145 87-29 4-56 4-95 4H367c-91 0-133-3-180-31-51-30-80-82-87-145-4-29-4-56-4-95V367c0-91 3-133 31-180 30-51 82-80 145-87 29-4 56-4 95-4Z"/>
+    <linearGradient id="aluminum" x2="0.8" y2="1">
+      <stop stop-color="#f7f8fa"/>
+      <stop offset=".45" stop-color="#d2d6da"/>
+      <stop offset="1" stop-color="#a4aab2"/>
+    </linearGradient>
+    <linearGradient id="rim" x2="0.3" y2="1">
+      <stop stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#878d95"/>
+    </linearGradient>
+    <linearGradient id="dial" x2=".7" y2="1">
+      <stop stop-color="#454950"/>
+      <stop offset="1" stop-color="#22252a"/>
+    </linearGradient>
+    <linearGradient id="silver" x2="0.85" y2="1">
+      <stop stop-color="#ffffff"/>
+      <stop offset=".48" stop-color="#eaedf0"/>
+      <stop offset="1" stop-color="#b5bdc6"/>
+    </linearGradient>
+  </defs>
+
+  <use xlink:href="#tile" transform="translate(0 8)" fill="#292d32" opacity=".18"/>
+  <use xlink:href="#tile" fill="url(#aluminum)" stroke="url(#rim)" stroke-width="5"/>
+
+  <circle cx="512" cy="514" r="302" fill="url(#dial)" stroke="url(#rim)" stroke-width="7"/>
+  <circle cx="512" cy="512" r="246" fill="none" stroke="#626870" stroke-width="43"/>
+  <path d="M512 266a246 246 0 1 1-233 167" fill="none" stroke="url(#silver)"
+        stroke-width="43" stroke-linecap="round"/>
+  <path d="m397 443 78 67-78 67m120 0h107" fill="none" stroke="#f0f2f4"
+        stroke-width="35" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
