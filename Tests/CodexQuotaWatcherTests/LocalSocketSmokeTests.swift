@@ -8,7 +8,8 @@ func readLocalDaemonWithoutChangingThreads() async throws {
     let socket = try await SessionSocket.connect(path: home.appendingPathComponent(".codex/app-server-control/app-server-control.sock").path)
     defer { socket.close() }
     var observer = SessionMonitor { _ in }
-    try await observer.scan(socket)
+    let result = try await observer.scan(socket)
+    #expect(result.issue == nil)
 }
 
 @Test(.enabled(if: ProcessInfo.processInfo.environment["QUOTA_TEST_TMUX_THREAD"] != nil))

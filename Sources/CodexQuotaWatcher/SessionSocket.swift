@@ -4,6 +4,17 @@ import NIOHTTP1
 import NIOPosix
 import NIOWebSocket
 
+struct SessionRPCError: Error, Equatable {
+    let method: String
+    let code: Int
+    let message: String
+
+    var summary: String {
+        let reason = code == -32601 || code == -32602 ? "Codex 会话接口不兼容" : "Codex 会话请求失败"
+        return "\(reason)（\(method)，\(code)）"
+    }
+}
+
 /// Read-only JSON-RPC connection to the existing Codex daemon. Requests run serially.
 final class SessionSocket: SessionReading, ChannelInboundHandler, @unchecked Sendable {
     typealias InboundIn = WebSocketFrame
@@ -56,7 +67,8 @@ final class SessionSocket: SessionReading, ChannelInboundHandler, @unchecked Sen
     }
 
     private struct EmptyReply: Decodable {}
-    private struct Reply<Value: Decodable>: Decodable { let result: Value }
+    private struct Failure: Decodable { let code: Int; let message: String }
+    private struct Reply<Value: Decodable>: Decodable { let result: Value?; let error: Failure? }
 
     func request<T: Decodable>(_ method: String, params: [String: Any] = [:]) async throws -> T {
         let bytes = try await channel.eventLoop.flatSubmit { [self] () -> EventLoopFuture<Data> in
@@ -69,7 +81,12 @@ final class SessionSocket: SessionReading, ChannelInboundHandler, @unchecked Sen
             promise.futureResult.whenComplete { _ in timeout.cancel() }
             return promise.futureResult
         }.get()
-        return try JSONDecoder().decode(Reply<T>.self, from: bytes).result
+        let reply = try JSONDecoder().decode(Reply<T>.self, from: bytes)
+        if let error = reply.error {
+            throw SessionRPCError(method: method, code: error.code, message: error.message)
+        }
+        guard let result = reply.result else { throw WatcherError.incompatible }
+        return result
     }
 
     private func send(_ message: [String: Any]) -> EventLoopFuture<Void> {
@@ -90,8 +107,7 @@ final class SessionSocket: SessionReading, ChannelInboundHandler, @unchecked Sen
             guard let json = try? JSONSerialization.jsonObject(with: bytes) as? [String: Any],
                   json["method"] == nil, json["id"] as? Int == sequence, let pending else { return }
             self.pending = nil
-            if json["error"] != nil { pending.fail(WatcherError.unavailable) }
-            else { pending.succeed(bytes) }
+            pending.succeed(bytes)
         case .ping:
             let pong = WebSocketFrame(fin: true, opcode: .pong, maskKey: .random(), data: frame.unmaskedData)
             channel.writeAndFlush(pong, promise: nil)

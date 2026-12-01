@@ -41,7 +41,8 @@ struct UsageResponse: Decodable {
         return [(limits.primary, "主周期额度"), (limits.secondary, "次周期额度")].compactMap { value, fallback in
             guard let value else { return nil }
             return QuotaWindow(title: value.title(fallback: fallback), remaining: value.remaining,
-                               reset: value.resetsAt.map { Date(timeIntervalSince1970: $0) })
+                               reset: value.resetsAt.map { Date(timeIntervalSince1970: $0) },
+                               period: value.windowDurationMins.flatMap(QuotaPeriod.init(rawValue:)))
         }
     }
 }
@@ -50,12 +51,14 @@ struct QuotaWindow {
     let title: String
     let remaining: Int
     let reset: Date?
+    var period: QuotaPeriod? = nil
 }
 
 struct Snapshot {
     let windows: [QuotaWindow]
     let resetCredits: ResetCredits?
     let date: Date
+    var accountKey: String? = nil
 
     var limitingWindow: QuotaWindow? { windows.min { $0.remaining < $1.remaining } }
 }

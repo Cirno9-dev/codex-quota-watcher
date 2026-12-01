@@ -1,3 +1,4 @@
+import CryptoKit
 import Darwin
 import Foundation
 
@@ -45,13 +46,23 @@ struct CodexClient {
         guard let account = auth.account else { throw WatcherError.signedOut }
         guard account.type == "chatgpt" else { throw WatcherError.unsupportedAccount }
         let usage: UsageResponse = try session.request(3, "account/rateLimits/read")
-        return Snapshot(windows: usage.windows, resetCredits: usage.rateLimitResetCredits, date: Date())
+        return Snapshot(windows: usage.windows, resetCredits: usage.rateLimitResetCredits, date: Date(), accountKey: account.key)
     }
 }
 
 private struct Empty: Decodable {}
 private struct AccountResponse: Decodable {
-    struct Account: Decodable { let type: String }
+    struct Account: Decodable {
+        let type: String
+        let email: String?
+        let workspaceName: String?
+
+        var key: String? {
+            guard let email, !email.isEmpty else { return nil }
+            let identity = email + "\u{0}" + (workspaceName ?? "")
+            return Data(SHA256.hash(data: Data(identity.utf8))).base64EncodedString()
+        }
+    }
     let account: Account?
 }
 

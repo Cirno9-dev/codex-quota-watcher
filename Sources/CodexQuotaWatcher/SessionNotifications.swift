@@ -22,16 +22,30 @@ extension UNNotificationContent {
 @MainActor
 final class SessionNotifications: NSObject, UNUserNotificationCenterDelegate {
     private let center = UNUserNotificationCenter.current()
+    private lazy var delivery = NotificationDelivery { [center] in try await center.add($0) }
     private var monitor: Task<Void, Never>?
     private(set) var denied = false
     private(set) var permissionError = false
-    private(set) var waitingForCodex = false
+    private(set) var authorized = false
+    private(set) var monitorIssue: String?
+    private(set) var deliveryIssue: String?
+    private(set) var hasScan = false
+    private(set) var pendingSessions: [PendingSession] = []
+    var authorizationGranted: (() -> Void)?
     var changed: (() -> Void)?
 
     override init() {
         super.init()
         // A click can launch the watcher. Register before NSApplication starts delivering events.
         center.delegate = self
+        delivery.failed = { [weak self] request, error in
+            guard let self else { return }
+            let issue = "最近未送达 · " + request.content.title + "（" + error.localizedDescription + "）"
+            if issue != self.deliveryIssue {
+                self.deliveryIssue = issue
+                self.changed?()
+            }
+        }
     }
 
     func start() {
@@ -54,33 +68,41 @@ final class SessionNotifications: NSObject, UNUserNotificationCenterDelegate {
         let status = await center.notificationSettings().authorizationStatus
         let blocked = status == .denied
         if denied != blocked { denied = blocked; changed?() }
-        guard status == .authorized || status == .provisional else { stop(); return }
-        if permissionError { permissionError = false; changed?() }
+        let allowed = status == .authorized || status == .provisional
+        let wasAuthorized = authorized
+        authorized = allowed
+        if allowed && permissionError { permissionError = false; changed?() }
+        if allowed && !wasAuthorized { authorizationGranted?() }
         guard monitor == nil else { return }
+        // The pending-session menu also works when the user has disabled notification banners.
         monitor = Task { [weak self] in
             var observer = SessionMonitor { [weak self] event in
-                Task { @MainActor in self?.deliver(event) }
+                self?.submit(UNNotificationRequest(identifier: event.id, content: event.notificationContent, trigger: nil))
             }
-            await observer.run { [weak self] connected in
-                Task { @MainActor in
-                    let waiting = !connected
-                    guard let self, self.waitingForCodex != waiting else { return }
-                    self.waitingForCodex = waiting
-                    self.changed?()
-                }
+            await observer.run { [weak self] result, issue in
+                self?.update(result, issue: issue)
             }
         }
+    }
+
+    private func update(_ result: SessionScan?, issue: String?) {
+        let pending = result?.pending ?? pendingSessions
+        guard pending != pendingSessions || issue != monitorIssue || (!hasScan && result != nil) else { return }
+        if result != nil { hasScan = true }
+        pendingSessions = pending
+        monitorIssue = issue
+        changed?()
     }
 
     func stop() {
         monitor?.cancel()
+        delivery.cancel()
         monitor = nil
     }
 
-    private func deliver(_ notice: SessionNotice) {
-        center.add(UNNotificationRequest(identifier: notice.id, content: notice.notificationContent, trigger: nil)) { error in
-            if let error { NSLog("Session notification: %@", error.localizedDescription) }
-        }
+    func submit(_ request: UNNotificationRequest, whileRelevant: @escaping () -> Bool = { true },
+                onSuccess: @escaping () -> Void = {}) {
+        if authorized { delivery.submit(request, whileRelevant: whileRelevant, onSuccess: onSuccess) }
     }
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
