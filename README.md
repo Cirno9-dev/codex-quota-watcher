@@ -2,6 +2,8 @@
 
 macOS 13 及以上的原生菜单栏应用。需要已通过 ChatGPT 登录的 Codex CLI。
 
+[观看 36 秒功能演示（MP4）](Demo/codex-quota-watcher.mp4)。视频使用示例数据演示额度提醒、待处理会话和两种跳转方式。在 macOS 上从项目根目录运行 `swift Demo/render.swift` 可重新生成视频。
+
 使用 Xcode 或 Command Line Tools 构建并打开应用：
 
 ```sh
