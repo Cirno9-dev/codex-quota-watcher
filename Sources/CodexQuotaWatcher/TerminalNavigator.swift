@@ -81,38 +81,49 @@ struct TerminalPane: Equatable {
 }
 
 struct TerminalClient {
-    static let format = ["client_activity", "client_pid", "client_tty", "session_id", "client_flags",
+    static let format = ["client_activity", "client_pid", "client_tty", "session_id", "window_id", "pane_id", "client_flags",
                          "client_termfeatures"].map { "#{\($0)}" }.joined(separator: "\t")
     let activity: Int
     let pid: pid_t
     let tty: String
     let session: String
-    private let focused: Bool
-    private let reportsFocus: Bool
+    let window: String
+    let pane: String
+    let focused: Bool
+    let reportsFocus: Bool
 
     init?(row: Substring) {
         let fields = row.split(separator: "\t", omittingEmptySubsequences: false)
-        guard fields.count == 6, let activity = Int(fields[0]), let pid = pid_t(fields[1]), pid > 0,
+        guard fields.count == 8, let activity = Int(fields[0]), let pid = pid_t(fields[1]), pid > 0,
               fields[2].hasPrefix("/dev/tty") else { return nil }
         self.activity = activity
         self.pid = pid
         tty = String(fields[2])
         session = String(fields[3])
-        focused = fields[4].split(separator: ",").contains("focused")
-        reportsFocus = fields[5].split(separator: ",").contains("focus")
+        window = String(fields[4])
+        pane = String(fields[5])
+        focused = fields[6].split(separator: ",").contains("focused")
+        reportsFocus = fields[7].split(separator: ",").contains("focus")
     }
 
-    static func focusedClient(in clients: [Self], hostClients: Set<pid_t>, beforeActivation: [Self]? = nil) -> Self? {
-        let matches = clients.filter { client in
-            guard hostClients.contains(client.pid), client.focused else { return false }
-            // tmux may retain an old focused flag on a hidden client. When activating kitty,
-            // require a new focus report or fresh activity on a still-focused client.
-            guard let beforeActivation else { return true }
-            guard let old = beforeActivation.first(where: { $0.pid == client.pid && $0.tty == client.tty }) else { return false }
-            return !old.focused || client.activity > old.activity
+    func sameAttachment(as other: Self) -> Bool {
+        pid == other.pid && tty == other.tty && session == other.session
+    }
+
+    static func attached(to panes: [TerminalPane], in clients: [Self]) -> [(Self, TerminalPane)] {
+        let routes = clients.compactMap { client in
+            panes.first { $0.session == client.session }.map { (client, $0) }
         }
-        guard matches.count == 1, let client = matches.first, client.reportsFocus else { return nil }
-        return client
+        func priority(_ route: (Self, TerminalPane)) -> Int {
+            let (client, target) = route
+            guard client.window == target.window else { return 0 }
+            return client.pane == target.pane ? 2 : 1
+        }
+        return routes.sorted {
+            let left = priority($0), right = priority($1)
+            if left != right { return left > right }
+            return $0.0.activity > $1.0.activity
+        }
     }
 }
 
@@ -173,72 +184,89 @@ enum TerminalNavigator {
         output(tmux, ["-u", "-N", "-S", socket] + args)
     }
 
-    static func locatePane(for id: UUID, using tmux: URL) async -> (TerminalSession, TerminalPane)? {
+    static func locatePane(for id: UUID, using tmux: URL) async -> (TerminalSession, [TerminalPane])? {
         func panes(_ socket: String) -> [TerminalPane] {
             (runTmux(tmux, socket: socket, ["list-panes", "-a", "-F", paneFormat]) ?? "")
                 .split(separator: "\n").compactMap { TerminalPane(socket: socket, row: $0) }
         }
         let candidates = sockets().flatMap(panes)
         guard !candidates.isEmpty else { return nil }
-        let byID = TerminalSession(id: id)
-        if let pane = TerminalPane.match(byID, in: candidates) { return (byID, pane) }
+        func match(_ session: TerminalSession) -> (TerminalSession, [TerminalPane])? {
+            guard let pane = TerminalPane.match(session, in: candidates) else { return nil }
+            // Keep each session through which a client can already reach this linked pane.
+            return (session, candidates.filter { $0.socket == pane.socket && $0.pane == pane.pane })
+        }
+        if let byID = match(TerminalSession(id: id)) { return byID }
         do {
             let socket = try await SessionSocket.connect(path: SessionMonitor.socketPath)
             defer { socket.close() }
             let session = try await TerminalSession.resolve(id, using: socket)
-            return TerminalPane.match(session, in: candidates).map { (session, $0) }
+            return match(session)
         } catch { return nil }
     }
 
     private static func focusPane(for id: UUID) async -> Bool {
         guard let tmux = CodexClient.executable("tmux"),
-              let (session, pane) = await locatePane(for: id, using: tmux) else { return false }
-        func run(_ args: [String]) -> String? { runTmux(tmux, socket: pane.socket, args) }
+              let (session, panes) = await locatePane(for: id, using: tmux), let socket = panes.first?.socket
+        else { return false }
+        func run(_ args: [String]) -> String? { runTmux(tmux, socket: socket, args) }
         func listClients() -> [TerminalClient] {
             (run(["list-clients", "-F", TerminalClient.format]) ?? "").split(separator: "\n")
                 .compactMap(TerminalClient.init(row:))
         }
-        func selectPane(in client: TerminalClient) -> Bool {
-            guard let row = run(["display-message", "-p", "-t", pane.target, paneFormat]),
-                  let current = TerminalPane(socket: pane.socket, row: row.prefix(while: { $0 != "\n" })),
-                  current.target == pane.target, TerminalPane.match(session, in: [current]) != nil else { return false }
-            return run(["switch-client", "-E", "-c", client.tty, "-t", pane.target]) != nil
-        }
-        let clients = listClients().sorted {
-            if ($0.session == pane.session) != ($1.session == pane.session) { return $0.session == pane.session }
-            return $0.activity > $1.activity
-        }
-        var kittyHosts: [pid_t] = []
-        var kittyClients: [pid_t: Set<pid_t>] = [:]
-        for client in clients {
+        for (client, pane) in TerminalClient.attached(to: panes, in: listClients()) {
             guard let host = terminalHost(of: client.pid) else { continue }
-            if canFocus(host, client: client.pid, tty: client.tty), selectPane(in: client),
-               await activateTerminal(host.processIdentifier) { return true }
-
+            let focused: Bool
             if host.bundleIdentifier == "net.kovidgoyal.kitty" {
-                let pid = host.processIdentifier
-                if kittyClients[pid] == nil { kittyHosts.append(pid) }
-                kittyClients[pid, default: []].insert(client.pid)
+                focused = await focusKitty(host, client: client, run: run, listClients: listClients)
+            } else {
+                guard canFocus(host, tty: client.tty) else { continue }
+                focused = await activateTerminal(host.processIdentifier)
+            }
+            // The user may have detached or switched sessions while the OS window was being raised.
+            guard focused, let current = listClients().first(where: { $0.sameAttachment(as: client) }),
+                  let row = run(["display-message", "-p", "-t", pane.target, paneFormat]),
+                  let live = TerminalPane(socket: socket, row: row.prefix(while: { $0 != "\n" })),
+                  live.target == pane.target, TerminalPane.match(session, in: [live]) != nil else { continue }
+            if current.window == pane.window && current.pane == pane.pane { return true }
+            // Both commands address the existing session. Neither can reattach a client.
+            return run(["select-window", "-t", "\(pane.session):\(pane.window)", ";",
+                        "select-pane", "-t", pane.target]) != nil
+        }
+        return false
+    }
+
+    private static func focusKitty(_ host: NSRunningApplication, client: TerminalClient,
+                                   run: ([String]) -> String?, listClients: () -> [TerminalClient]) async -> Bool {
+        let pid = host.processIdentifier
+        if let bundle = host.bundleURL, let address = clientEnvironment(client.pid, key: "KITTY_LISTEN_ON"),
+           address.hasPrefix("unix:"), let window = clientEnvironment(client.pid, key: "KITTY_WINDOW_ID"),
+           let id = UInt32(window), id > 0 {
+            let kitten = bundle.appendingPathComponent("Contents/MacOS/kitten")
+            if output(kitten, ["@", "--to", address, "focus-window", "--match", "id:\(id)"]) != nil {
+                return await activateTerminal(pid)
             }
         }
+        if isOnlyTTY(client.tty, of: pid) { return await activateTerminal(pid) }
 
-        // With multiple kitty tabs and no remote control, let the visible tmux client
-        // show the exact target. Only tmux focus reports from this local host are eligible.
-        guard !kittyHosts.isEmpty,
-              run(["show-options", "-sv", "focus-events"])?.trimmingCharacters(in: .whitespacesAndNewlines) == "on"
-        else { return false }
-        for host in kittyHosts {
-            let alreadyFront = await MainActor.run { NSWorkspace.shared.frontmostApplication?.processIdentifier == host }
-            let beforeActivation = alreadyFront ? nil : listClients()
-            guard let owned = kittyClients[host], await activateTerminal(host) else { continue }
-            for _ in 0..<10 {
-                let front = await MainActor.run { NSWorkspace.shared.frontmostApplication?.processIdentifier == host }
-                if front, let focused = TerminalClient.focusedClient(in: listClients(), hostClients: owned,
-                                                                     beforeActivation: beforeActivation) {
-                    return selectPane(in: focused)
-                }
-                do { try await Task.sleep(nanoseconds: 50_000_000) } catch { return false }
+        // WINDOWID identifies the native window, which may also contain inactive kitty tabs.
+        // Confirm that the same tmux client actually received focus before selecting its pane.
+        guard client.reportsFocus,
+              run(["show-options", "-sv", "focus-events"])?.trimmingCharacters(in: .whitespacesAndNewlines) == "on",
+              let window = clientEnvironment(client.pid, key: "WINDOWID"), let id = CGWindowID(window), id > 0,
+              let wasFront = await KittyNativeWindow.raise(id, in: host) else { return false }
+        for _ in 0..<10 {
+            let clients = listClients()
+            if let current = clients.first(where: { $0.sameAttachment(as: client) }), current.focused,
+               await KittyNativeWindow.isFront(id, in: host) {
+                if !client.focused || current.activity > client.activity { return true }
+                // tmux can retain an old focus flag on an inactive tab. Accept an unchanged
+                // report only for the already-front window with no competing focused client.
+                if wasFront && !clients.contains(where: {
+                    $0.pid != client.pid && $0.focused && terminalHost(of: $0.pid)?.processIdentifier == pid
+                }) { return true }
             }
+            do { try await Task.sleep(nanoseconds: 50_000_000) } catch { return false }
         }
         return false
     }
@@ -271,16 +299,8 @@ enum TerminalNavigator {
         return Set(terminals) == [UInt32(bitPattern: device.st_rdev)]
     }
 
-    private static func canFocus(_ host: NSRunningApplication, client: pid_t, tty: String) -> Bool {
+    private static func canFocus(_ host: NSRunningApplication, tty: String) -> Bool {
         switch host.bundleIdentifier {
-        case "net.kovidgoyal.kitty":
-            if isOnlyTTY(tty, of: host.processIdentifier) { return true }
-            // If enabled, kitty remote control can select the exact native tab/window as well.
-            guard let bundle = host.bundleURL, let address = clientEnvironment(client, key: "KITTY_LISTEN_ON"),
-                  address.hasPrefix("unix:"), let window = clientEnvironment(client, key: "KITTY_WINDOW_ID"),
-                  let id = Int(window), id > 0 else { return false }
-            let kitten = bundle.appendingPathComponent("Contents/MacOS/kitten")
-            return output(kitten, ["@", "--to", address, "focus-window", "--match", "id:\(id)"]) != nil
         case "com.apple.Terminal":
             if isOnlyTTY(tty, of: host.processIdentifier) { return true }
             let script = """

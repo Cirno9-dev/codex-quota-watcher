@@ -20,7 +20,7 @@ func locatesLiveTmuxPaneWithoutSwitchingWindows() async throws {
     let expectedTarget = try #require(env["QUOTA_TEST_TMUX_TARGET"])
     let tmux = try #require(CodexClient.executable("tmux"))
     let match = await TerminalNavigator.locatePane(for: id, using: tmux)
-    #expect(match?.1.target == expectedTarget)
+    #expect(match?.1.contains { $0.target == expectedTarget } == true)
 }
 
 /// Explicitly opt in: exercises foreground activation and changes the visible tmux target.
@@ -32,7 +32,22 @@ func opensLiveTmuxPaneInForegroundKitty() async throws {
     let target = try #require(env["QUOTA_TEST_TMUX_TARGET"])
     let tmux = try #require(CodexClient.executable("tmux"))
     let located = await TerminalNavigator.locatePane(for: id, using: tmux)
-    let pane = try #require(located?.1)
+    let pane = try #require(located?.1.first { $0.target == target })
+
+    func clients() throws -> [TerminalClient] {
+        let process = Process(), output = Pipe()
+        process.executableURL = tmux
+        process.arguments = ["-u", "-N", "-S", pane.socket, "list-clients", "-F", TerminalClient.format]
+        process.standardOutput = output
+        try process.run()
+        let rows = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        process.waitUntilExit()
+        try #require(process.terminationStatus == 0)
+        return rows.split(separator: "\n").compactMap(TerminalClient.init(row:))
+    }
+    let before = try clients()
+    let owners = before.filter { $0.session == pane.session }
+    try #require(!owners.isEmpty)
     let previousApp = NSWorkspace.shared.frontmostApplication
     defer {
         if NSWorkspace.shared.frontmostApplication?.bundleIdentifier == "net.kovidgoyal.kitty",
@@ -42,19 +57,14 @@ func opensLiveTmuxPaneInForegroundKitty() async throws {
     await TerminalNavigator.open(id, openURL: { fallback = $0; return true })
     #expect(fallback == nil)
     #expect(NSWorkspace.shared.frontmostApplication?.bundleIdentifier == "net.kovidgoyal.kitty")
-    let process = Process(), output = Pipe()
-    process.executableURL = tmux
-    process.arguments = ["-u", "-N", "-S", pane.socket, "list-clients", "-F",
-                         "#{client_flags}\t#{session_id}:#{window_id}.#{pane_id}"]
-    process.standardOutput = output
-    try process.run()
-    let rows = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-    process.waitUntilExit()
-    #expect(process.terminationStatus == 0)
-    let visible = rows.split(separator: "\n").filter { line in
-        let fields = line.split(separator: "\t")
-        return fields.count == 2 && fields[0].split(separator: ",").contains("focused") && fields[1] == target
+    let after = try clients()
+    #expect(after.contains { client in
+        client.focused && client.window == pane.window && client.pane == pane.pane
+            && owners.contains(where: { $0.sameAttachment(as: client) })
+    })
+    for other in before where other.session != pane.session {
+        let unchanged = try #require(after.first { $0.sameAttachment(as: other) })
+        #expect(unchanged.window == other.window)
+        #expect(unchanged.pane == other.pane)
     }
-    // Other clients attached to the same session may also display this pane.
-    #expect(!visible.isEmpty)
 }

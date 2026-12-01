@@ -81,23 +81,22 @@ func clickTriesTmuxBeforeOpeningDesktop(focused: Bool) async {
     #expect(urls == (focused ? [] : ["codex://threads/\(id.uuidString.lowercased())"]))
 }
 
-@Test func kittyFallbackSelectsOnlyTheVisibleLocalClient() throws {
-    func client(_ pid: Int, _ flags: String, session: String = "$0", features: String = "RGB,focus") throws -> TerminalClient {
-        let row = "100\t\(pid)\t/dev/ttys\(pid)\t\(session)\t\(flags)\t\(features)"
+@Test func foregroundClientInAnotherSessionIsNeverARoute() throws {
+    func client(_ pid: Int, session: String, window: String, activity: Int = 100) throws -> TerminalClient {
+        let row = "\(activity)\t\(pid)\t/dev/ttys\(pid)\t\(session)\t\(window)\t%1\tattached,focused\tfocus"
         return try #require(TerminalClient(row: row[...]))
     }
-    let targetSession = try client(10, "attached,UTF-8")
-    let visible = try client(11, "attached,focused,UTF-8", session: "$4")
-    let otherHost = try client(12, "attached,focused,UTF-8")
-    let local: Set<pid_t> = [10, 11]
-    #expect(TerminalClient.focusedClient(in: [targetSession, visible, otherHost], hostClients: local)?.tty == visible.tty)
-    #expect(TerminalClient.focusedClient(in: [targetSession, otherHost], hostClients: local) == nil)
-    let ambiguous = try client(10, "attached,focused")
-    #expect(TerminalClient.focusedClient(in: [ambiguous, visible], hostClients: local) == nil)
-    let previouslyHidden = try client(11, "attached,UTF-8", session: "$4")
-    #expect(TerminalClient.focusedClient(in: [ambiguous, visible], hostClients: local,
-                                         beforeActivation: [ambiguous, previouslyHidden])?.tty == visible.tty)
-    #expect(TerminalClient.focusedClient(in: [ambiguous], hostClients: local, beforeActivation: [ambiguous]) == nil)
-    let unsupported = try client(11, "attached,focused", features: "RGB")
-    #expect(TerminalClient.focusedClient(in: [unsupported], hostClients: local) == nil)
+    let target = try pane("target")
+    let foreground = try client(11, session: "$4", window: "@7", activity: 999)
+    let owner = try client(10, session: target.session, window: target.window)
+    #expect(TerminalClient.attached(to: [target], in: [foreground]).isEmpty)
+    #expect(TerminalClient.attached(to: [target], in: [foreground, owner]).map { $0.0.pid } == [owner.pid])
+
+    let linked = try #require(TerminalPane(socket: target.socket, row: "$5\t@2\t%1\tcodex\t/work/project\ttarget"))
+    let linkedOwner = try client(12, session: linked.session, window: "@8", activity: 500)
+    let routes = TerminalClient.attached(to: [target, linked], in: [foreground, linkedOwner, owner])
+    #expect(routes.map { $0.0.pid } == [owner.pid, linkedOwner.pid])
+    #expect(routes.map { $0.1.target } == [target.target, linked.target])
+    let reattached = try client(10, session: "$4", window: "@7")
+    #expect(!reattached.sameAttachment(as: owner))
 }
