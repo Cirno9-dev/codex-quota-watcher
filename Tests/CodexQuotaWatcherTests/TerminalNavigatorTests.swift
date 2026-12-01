@@ -80,3 +80,24 @@ func clickTriesTmuxBeforeOpeningDesktop(focused: Bool) async {
     #expect(attempts == [id])
     #expect(urls == (focused ? [] : ["codex://threads/\(id.uuidString.lowercased())"]))
 }
+
+@Test func kittyFallbackSelectsOnlyTheVisibleLocalClient() throws {
+    func client(_ pid: Int, _ flags: String, session: String = "$0", features: String = "RGB,focus") throws -> TerminalClient {
+        let row = "100\t\(pid)\t/dev/ttys\(pid)\t\(session)\t\(flags)\t\(features)"
+        return try #require(TerminalClient(row: row[...]))
+    }
+    let targetSession = try client(10, "attached,UTF-8")
+    let visible = try client(11, "attached,focused,UTF-8", session: "$4")
+    let otherHost = try client(12, "attached,focused,UTF-8")
+    let local: Set<pid_t> = [10, 11]
+    #expect(TerminalClient.focusedClient(in: [targetSession, visible, otherHost], hostClients: local)?.tty == visible.tty)
+    #expect(TerminalClient.focusedClient(in: [targetSession, otherHost], hostClients: local) == nil)
+    let ambiguous = try client(10, "attached,focused")
+    #expect(TerminalClient.focusedClient(in: [ambiguous, visible], hostClients: local) == nil)
+    let previouslyHidden = try client(11, "attached,UTF-8", session: "$4")
+    #expect(TerminalClient.focusedClient(in: [ambiguous, visible], hostClients: local,
+                                         beforeActivation: [ambiguous, previouslyHidden])?.tty == visible.tty)
+    #expect(TerminalClient.focusedClient(in: [ambiguous], hostClients: local, beforeActivation: [ambiguous]) == nil)
+    let unsupported = try client(11, "attached,focused", features: "RGB")
+    #expect(TerminalClient.focusedClient(in: [unsupported], hostClients: local) == nil)
+}
