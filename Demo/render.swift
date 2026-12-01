@@ -143,11 +143,11 @@ struct Chapter {
     let value: String
 }
 let chapters = [
-    Chapter(start: 0, name: "查看额度", heading: ["菜单栏里的", "Codex 额度"], copy: ["圆环显示各周期中最低的剩余比例。", "点开菜单，查看额度和重置时间。"], detail: "当前限制周期", value: "5 小时额度"),
-    Chapter(start: 6.5, name: "额度提醒", heading: ["低额度与", "恢复提醒"], copy: ["两个周期可分别设置阈值。", "降至阈值时提醒，回升后再提醒。"], detail: "示例提醒阈值", value: "10%"),
-    Chapter(start: 14.5, name: "待处理会话", heading: ["还有哪些会话", "在等你？"], copy: ["打开「待处理会话」，查看原因。", "点击条目即可回到对应会话。"], detail: "当前待处理", value: "2 个会话"),
+    Chapter(start: 0, name: "查看额度", heading: ["菜单栏里的", "Codex 额度"], copy: ["圆环显示各周期中", "最低的剩余比例。", "点开菜单，查看额度和", "重置时间。"], detail: "当前限制周期", value: "5 小时额度"),
+    Chapter(start: 6.5, name: "额度提醒", heading: ["低额度与", "恢复提醒"], copy: ["两个周期可分别设置阈值。", "降至阈值时提醒，", "回升后再提醒。"], detail: "示例提醒阈值", value: "10%"),
+    Chapter(start: 14.5, name: "待处理会话", heading: ["还有哪些会话", "在等你？"], copy: ["打开「待处理会话」，", "查看原因。", "点击条目即可回到对应会话。"], detail: "当前待处理", value: "2 个会话"),
     Chapter(start: 22, name: "tmux 跳转", heading: ["点击通知", "回到 tmux"], copy: ["监视器定位会话所在的窗口，", "并选中对应的分屏面板。"], detail: "打开方式", value: "tmux 面板"),
-    Chapter(start: 29, name: "桌面回退", heading: ["找不到面板时", "打开桌面会话"], copy: ["通过 codex:// 链接打开同一会话，", "可以直接接着处理。"], detail: "打开方式", value: "codex://threads/…")
+    Chapter(start: 29, name: "桌面回退", heading: ["找不到面板时", "打开桌面会话"], copy: ["通过 codex:// 链接", "打开同一会话，", "可以直接接着处理。"], detail: "打开方式", value: "codex://threads/…")
 ]
 
 let iconURL = root.appendingPathComponent("Assets/AppIcon.svg")
@@ -341,50 +341,58 @@ func frame(_ d: Canvas, at time: Double) {
     let index = chapters.lastIndex { time >= $0.start } ?? 0
     let chapter = chapters[index], local = time-chapter.start
     d.box(0, 0, 1600, 900, 0, paper)
-    d.image(icon, 58, 34, 64, 64)
-    d.text("Codex 额度监视器", 132, 47, 30, ink, .semibold)
-    d.text("功能演示  /  示例数据", 1277, 56, 19, muted, .medium)
-    d.line(65, 116, 1536, 116, color(0xdad7d4))
+    let margin: CGFloat = 28
+    d.image(icon, margin-4, 10, 36, 36)
+    d.text("Codex 额度监视器", margin+41, 15, 22, ink, .semibold)
+    d.text("功能演示  /  示例数据", 1426, 19, 16, muted, .medium)
+    d.line(margin, 55, CGFloat(width)-margin, 55, color(0xdad7d4))
 
     let enter = index == 0 ? 1 : ramp(local, 0, 0.32)
     d.layer {
         d.c.setAlpha(enter)
         d.c.translateBy(x: 0, y: 9*(1-enter))
-        d.text(chapter.name, 69, 189, 21, accent, .semibold)
+        d.text(chapter.name, margin, 238, 17, accent, .semibold)
         for (i, title) in chapter.heading.enumerated() {
-            d.text(title, 64, 241+CGFloat(i)*74, 60, ink, .bold)
+            d.text(title, margin-2, 275+CGFloat(i)*46, 38, ink, .bold)
         }
         for (i, line) in chapter.copy.enumerated() {
-            d.text(line, 69, 438+CGFloat(i)*36, 23, muted)
+            d.text(line, margin, 398+CGFloat(i)*29, 18, muted)
         }
-        d.line(69, 551, 453, 551, color(0xdad7d4))
+        let ruleY = 398 + CGFloat(chapter.copy.count)*29 + 27
+        d.line(margin, ruleY, 249, ruleY, color(0xdad7d4))
         let isQuota = index == 1
-        d.text(isQuota ? "5 小时额度剩余 · 阈值 10%" : chapter.detail, 69, 580, 18, muted, .medium)
+        d.text(isQuota ? "5 小时额度剩余 · 阈值 10%" : chapter.detail, margin, ruleY+20, 15, muted, .medium)
         let value = isQuota ? (local < 4.2 ? "8%" : "100%") : chapter.value
-        d.text(value, 66, 618, isQuota ? 56 : (index == 4 ? 31 : 40),
+        d.text(value, margin-1, ruleY+47, isQuota ? 36 : (index == 4 ? 22 : 27),
                isQuota && local < 4.2 ? color(0xa15135) : ink, .semibold, mono: isQuota || index == 4)
     }
 
+    let desktopX: CGFloat = 292, desktopY: CGFloat = 72
+    let stageWidth = CGFloat(width) - margin - desktopX
+    let scale = stageWidth / CGFloat(desktopWidth)
+    let stage = CGRect(x: desktopX, y: desktopY, width: stageWidth, height: CGFloat(desktopHeight)*scale)
     d.layer {
-        d.c.setShadow(offset: CGSize(width: 0, height: 5), blur: 18, color: color(0x403b58, 0.17))
-        d.box(536, 154, 1004, 590, 21, white)
+        d.c.setShadow(offset: CGSize(width: 0, height: 4), blur: 12, color: color(0x403b58, 0.17))
+        d.box(stage.minX-2, stage.minY-2, stage.width+4, stage.height+4, 20, white)
     }
     d.layer {
-        d.c.translateBy(x: 538, y: 156)
-        d.c.addPath(CGPath(roundedRect: CGRect(x: 0,y: 0,width: desktopWidth,height: desktopHeight),
-                           cornerWidth: 19, cornerHeight: 19, transform: nil))
+        d.c.addPath(CGPath(roundedRect: stage, cornerWidth: 18, cornerHeight: 18, transform: nil))
         d.c.clip()
+        d.c.translateBy(x: stage.minX, y: stage.minY)
+        d.c.scaleBy(x: scale, y: scale)
         desktop(d, chapter: index, time: local)
     }
 
-    let segment: CGFloat = 278, gap: CGFloat = 20
+    let segment: CGFloat = 172, gap: CGFloat = 14
+    let navWidth = CGFloat(chapters.count)*(segment+gap)-gap
+    let navLeft = (CGFloat(width)-navWidth)/2, navTop = stage.maxY+24
     for (i, scene) in chapters.enumerated() {
-        let x = 69 + CGFloat(i)*(segment+gap)
+        let x = navLeft + CGFloat(i)*(segment+gap)
         let end = i+1 < chapters.count ? chapters[i+1].start : duration
         let progress = CGFloat(min(1, max(0, (time-scene.start)/(end-scene.start))))
-        d.box(x, 789, segment, 3, 1.5, color(0xdedbd9))
-        d.box(x, 789, segment*progress, 3, 1.5, i == index ? accent : color(0xa398bd))
-        d.text(scene.name, x, 807, 19, i == index ? accent : muted, i == index ? .semibold : .regular)
+        d.box(x, navTop, segment, 2, 1, color(0xdedbd9))
+        d.box(x, navTop, segment*progress, 2, 1, i == index ? accent : color(0xa398bd))
+        d.text(scene.name, x, navTop+8, 16, i == index ? accent : muted, i == index ? .semibold : .regular)
     }
 }
 
