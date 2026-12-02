@@ -50,16 +50,10 @@ func editSettings(quotaAlerts: QuotaAlerts, preferences: NotificationPreferences
     title.font = .systemFont(ofSize: 24, weight: .semibold)
 
     let periods = QuotaPeriod.allCases
-    let fields = periods.map { NSTextField(string: String(quotaAlerts.threshold(for: $0))) }
-    let quotaRows: [NSView] = zip(periods, fields).map { period, field in
-        field.setAccessibilityLabel(period.title + "提醒阈值（百分比）")
-        field.alignment = .right
-        field.widthAnchor.constraint(equalToConstant: 52).isActive = true
-        let unit = NSTextField(labelWithString: "%")
-        unit.textColor = .secondaryLabelColor
-        let row = NSStackView(views: [NSTextField(labelWithString: period.title), NSView(), field, unit])
-        row.spacing = 6
-        return row
+    let pickers = periods.map { ThresholdPicker(value: quotaAlerts.threshold(for: $0), label: $0.title + "提醒阈值") }
+    let quotaRows: [NSView] = zip(periods, pickers).map { period, picker in
+        picker.widthAnchor.constraint(equalToConstant: 82).isActive = true
+        return NSStackView(views: [NSTextField(labelWithString: period.title), NSView(), picker])
     }
 
     let kinds = NotificationKind.allCases
@@ -119,26 +113,13 @@ func editSettings(quotaAlerts: QuotaAlerts, preferences: NotificationPreferences
     form.autoresizingMask = [.width, .height]
     panel.setContentSize(form.frame.size)
     panel.contentView = settingsBackground(for: form)
-    panel.initialFirstResponder = fields.first
+    panel.initialFirstResponder = pickers.first
     panel.defaultButtonCell = save.cell as? NSButtonCell
     panel.center()
     NSApp.activate(ignoringOtherApps: true)
     defer { panel.orderOut(nil) }
 
-    func showError(_ message: String) {
-        errorLabel.stringValue = message
-        errorLabel.isHidden = false
-        panel.setContentSize(form.fittingSize)
-    }
-
     while NSApp.runModal(for: panel) == .OK {
-        let values = fields.map { Int($0.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)) ?? -1 }
-        if let invalid = values.firstIndex(where: { !(0...99).contains($0) }) {
-            showError("请输入 0 到 99 的整数。0 表示关闭该周期。")
-            panel.makeFirstResponder(fields[invalid])
-            fields[invalid].selectText(nil)
-            continue
-        }
         let wantsLogin = login.state == .on
         if wantsLogin != loginWasRequested {
             let current = loginService.status
@@ -150,11 +131,13 @@ func editSettings(quotaAlerts: QuotaAlerts, preferences: NotificationPreferences
                     SMAppService.openSystemSettingsLoginItems()
                 }
             } catch {
-                showError("无法更改登录项。请将应用放在「应用程序」文件夹后重试。\n" + error.localizedDescription)
+                errorLabel.stringValue = "无法更改登录项。请将应用放在「应用程序」文件夹后重试。\n" + error.localizedDescription
+                errorLabel.isHidden = false
+                panel.setContentSize(form.fittingSize)
                 continue
             }
         }
-        for (period, value) in zip(periods, values) { quotaAlerts.setThreshold(value, for: period) }
+        for (period, picker) in zip(periods, pickers) { quotaAlerts.setThreshold(picker.value, for: period) }
         for (kind, button) in zip(kinds, checkboxes) {
             preferences.setEnabled(button.state == .on, for: kind)
         }

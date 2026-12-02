@@ -52,6 +52,21 @@ private func snapshot(_ fiveHours: Int?, _ week: Int?, account: String? = "accou
     #expect(QuotaAlerts(defaults: defaults).observe(snapshot(nil, 0)).isEmpty)
 }
 
+@Test func fullQuotaThresholdIncludesOneHundredAndPersists() throws {
+    let suite = UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let alerts = QuotaAlerts(defaults: defaults)
+    alerts.setThreshold(100, for: .week)
+    alerts.setThreshold(101, for: .week)
+    let restarted = QuotaAlerts(defaults: defaults)
+    #expect(restarted.threshold(for: .week) == 100)
+    let alert = try #require(restarted.observe(snapshot(nil, 100)).first)
+    #expect(alert.period == .week && alert.isLow)
+    restarted.handled(alert)
+    #expect(QuotaAlerts(defaults: defaults).observe(snapshot(nil, 100)).isEmpty)
+}
+
 @MainActor
 @Test func recoveryOnlyPreferenceRemembersMutedLowAcrossRestart() async throws {
     let suite = UUID().uuidString

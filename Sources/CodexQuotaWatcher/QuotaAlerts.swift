@@ -27,6 +27,7 @@ struct QuotaAlert {
 
 /// Track observed crossings separately from alerts delivered or muted by preference.
 final class QuotaAlerts {
+    static let thresholdRange = 0...100
     private let defaults: UserDefaults
     private var account: String?
     private var low: Set<QuotaPeriod> = []
@@ -35,11 +36,13 @@ final class QuotaAlerts {
     init(defaults: UserDefaults = .standard) { self.defaults = defaults }
 
     func threshold(for period: QuotaPeriod) -> Int {
-        defaults.object(forKey: "quotaThreshold.\(period.rawValue)") as? Int ?? 10
+        guard let value = defaults.object(forKey: "quotaThreshold.\(period.rawValue)") as? Int,
+              Self.thresholdRange.contains(value) else { return 10 }
+        return value
     }
 
     func setThreshold(_ value: Int, for period: QuotaPeriod) {
-        guard (0...99).contains(value), value != threshold(for: period) else { return }
+        guard Self.thresholdRange.contains(value), value != threshold(for: period) else { return }
         defaults.set(value, forKey: "quotaThreshold.\(period.rawValue)")
         low.remove(period)
         outstanding[period] = nil
