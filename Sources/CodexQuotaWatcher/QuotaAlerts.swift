@@ -14,6 +14,8 @@ struct QuotaAlert {
     let remaining: Int
     let isLow: Bool
 
+    var kind: NotificationKind { isLow ? .lowQuota : .quotaRecovery }
+
     var request: UNNotificationRequest {
         let content = UNMutableNotificationContent()
         content.title = isLow ? "\(period.title)偏低" : "\(period.title)已恢复"
@@ -23,7 +25,7 @@ struct QuotaAlert {
     }
 }
 
-/// Track observed crossings separately from alerts accepted by macOS.
+/// Track observed crossings separately from alerts delivered or muted by preference.
 final class QuotaAlerts {
     private let defaults: UserDefaults
     private var account: String?
@@ -80,7 +82,7 @@ final class QuotaAlerts {
 
     func isCurrent(_ alert: QuotaAlert) -> Bool { outstanding[alert.period] == alert.id }
 
-    func accepted(_ alert: QuotaAlert) {
+    func handled(_ alert: QuotaAlert) {
         guard isCurrent(alert) else { return }
         outstanding[alert.period] = nil
         guard let key = stateKey(for: alert.period) else { return }

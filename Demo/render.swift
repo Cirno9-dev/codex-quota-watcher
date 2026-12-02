@@ -179,7 +179,7 @@ func menu(_ d: Canvas, pending: Bool, hovered: Bool) {
     let x: CGFloat = 603, y: CGFloat = 54, w: CGFloat = 355
     d.layer {
         d.c.setShadow(offset: CGSize(width: 0, height: 6), blur: 18, color: color(0x232039, 0.25))
-        d.box(x, y, w, 512, 13, color(0xf7f6fa, 0.98))
+        d.box(x, y, w, 438, 13, color(0xf7f6fa, 0.98))
     }
     let left = x+20
     d.text("Codex 额度", left, y+12, 21, ink, .semibold)
@@ -187,29 +187,28 @@ func menu(_ d: Canvas, pending: Bool, hovered: Bool) {
     d.text(pending ? "今天 19:00 重置" : "今天 14:00 重置", left, y+80, 17, muted)
     d.text("每周额度　剩余 82%", left, y+112, 21)
     d.text("星期五 09:00 重置", left, y+140, 17, muted)
-    for offset in [175, 231, 350, 461] as [CGFloat] { d.line(x+11, y+offset, x+w-11, y+offset, color(0xd8d6df)) }
+    for offset in [175, 231, 276, 353] as [CGFloat] { d.line(x+11, y+offset, x+w-11, y+offset, color(0xd8d6df)) }
     d.text("重置卡　可用 1 张", left, y+189, 20)
-    d.text(pending ? "上次更新于 今天 14:00" : "上次更新于 今天 09:41", left, y+242, 17, muted)
-    d.text("立即刷新", left, y+274, 20)
-    d.text("低额度提醒设置…", left, y+310, 20)
-    if hovered { d.box(x+8, y+359, w-16, 34, 6, accent) }
-    d.text(pending ? "待处理会话 · 2" : "待处理会话 · 暂无", left, y+364, 20, hovered ? white : ink)
-    if pending { d.text("‹", x+w-32, y+360, 24, hovered ? white : ink) }
-    d.text("登录时启动", left, y+415, 20)
-    d.text("退出 Codex 额度监视器", left, y+474, 20)
+    if hovered { d.box(x+8, y+236, w-16, 34, 6, accent) }
+    d.text(pending ? "待处理会话 · 2" : "待处理会话 · 暂无", left, y+241, 20, hovered ? white : ink)
+    if pending { d.text("‹", x+w-32, y+237, 24, hovered ? white : ink) }
+    d.text(pending ? "上次更新于 今天 14:00" : "上次更新于 今天 09:41", left, y+282, 17, muted)
+    d.text("立即刷新", left, y+314, 20)
+    d.text("设置…", left, y+366, 20)
+    d.text("退出 Codex 额度监视器", left, y+401, 20)
 }
 
 func submenu(_ d: Canvas, highlighted: Bool) {
     d.layer {
         d.c.setShadow(offset: CGSize(width: 0, height: 4), blur: 13, color: color(0x29233e, 0.24))
-        d.box(230, 405, 370, 102, 11, color(0xf8f7fb))
+        d.box(230, 282, 370, 102, 11, color(0xf8f7fb))
     }
-    if highlighted { d.box(237, 412, 356, 38, 6, color(0xe3dcf4)) }
-    d.text("修复导出逻辑", 251, 418, 20, ink, .medium)
-    d.text("等待审批", 475, 421, 17, muted)
-    d.line(247, 456, 584, 456, color(0xdfdce5))
-    d.text("整理发布说明", 251, 468, 20, ink, .medium)
-    d.text("等待回答", 475, 471, 17, muted)
+    if highlighted { d.box(237, 289, 356, 38, 6, color(0xe3dcf4)) }
+    d.text("修复导出逻辑", 251, 295, 20, ink, .medium)
+    d.text("等待审批", 475, 298, 17, muted)
+    d.line(247, 333, 584, 333, color(0xdfdce5))
+    d.text("整理发布说明", 251, 345, 20, ink, .medium)
+    d.text("等待回答", 475, 348, 17, muted)
 }
 
 func banner(_ d: Canvas, title: String, body: String, reveal: Double) {
@@ -310,9 +309,9 @@ func desktop(_ d: Canvas, chapter: Int, time t: Double) {
             cursor(d, at: t, from: Point(x: 520,y: 196), to: Point(x: 757,y: 27), start: 0.05, click: opened)
         } else {
             let q = ramp(t, opened+0.35, pending ? 1.35 : 1.0)
-            let hover = Point(x: 757 + 81*q, y: 27 + (pending ? 406 : 118)*q)
+            let hover = Point(x: 757 + 81*q, y: 27 + (pending ? 283 : 118)*q)
             let move = pending ? ramp(t, 2.85, 0.75) : 0
-            d.pointer(Point(x: hover.x+(463-hover.x)*move, y: hover.y+(436-hover.y)*move))
+            d.pointer(Point(x: hover.x+(463-hover.x)*move, y: hover.y+(313-hover.y)*move))
         }
     case 1:
         workingWindow(d)

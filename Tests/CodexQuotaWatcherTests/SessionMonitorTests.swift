@@ -7,7 +7,7 @@ import UserNotifications
     for id in [UUID(), UUID()] {
         let thread = MonitoredThread(id: id.uuidString.lowercased(), name: "检查构建", updatedAt: 102,
                                      status: .init(type: "idle", activeFlags: nil))
-        let notice = SessionNotice(id: UUID().uuidString, thread: thread, title: "Codex 本轮已完成")
+        let notice = SessionNotice(id: UUID().uuidString, thread: thread, kind: .completed)
         let content = notice.notificationContent
         let destination = content.sessionID(for: UNNotificationDefaultActionIdentifier)
         #expect(destination == id)
@@ -22,6 +22,7 @@ import UserNotifications
 private final class SessionFixture: SessionReading {
     var flags = ["waitingOnApproval"]
     var longRunningTitle: String? = "整理项目笔记"
+    var extraTurns: [[String: Any]] = []
     var hasNewTurn = false
     var longTurnStatus = "inProgress"
     var lookupFindsThread = true
@@ -51,7 +52,7 @@ private final class SessionFixture: SessionReading {
         case "thread/turns/list":
             #expect(params["itemsView"] as? String == "notLoaded")
             if params["threadId"] as? String == "quick" {
-                rows = [
+                rows = extraTurns + [
                     ["id": "second", "status": hasNewTurn ? "completed" : "inProgress", "completedAt": 104],
                     ["id": "first", "status": "completed", "completedAt": 101],
                     ["id": "cancelled", "status": "interrupted", "completedAt": 101],
@@ -177,4 +178,47 @@ func distinguishesMissingThreadFromHistoryInterfaceFailure(_ method: String) asy
     fixture.longTurnStatus = "completed"
     let finished = try await monitor.scan(fixture, at: at(105))
     #expect(finished.pending.isEmpty)
+}
+
+@Test func failedTurnsNotifyOnceAndSkipPastFailuresAndInterruptions() async throws {
+    let fixture = SessionFixture()
+    fixture.extraTurns = [
+        ["id": "failed-now", "status": "failed", "completedAt": 102],
+        ["id": "failed-without-end-time", "status": "failed", "startedAt": 101],
+        ["id": "old", "status": "failed", "completedAt": 99],
+        ["id": "undated", "status": "failed"]
+    ]
+    var failures: [SessionNotice] = []
+    var monitor = SessionMonitor(start: Date(timeIntervalSince1970: 100)) {
+        if $0.kind == .failed { failures.append($0) }
+    }
+    try await monitor.scan(fixture, at: Date(timeIntervalSince1970: 103))
+    fixture.longTurnStatus = "failed" // Was running at the previous scan, no completedAt.
+    for time in [104, 106, 125] {
+        try await monitor.scan(fixture, at: Date(timeIntervalSince1970: Double(time)))
+    }
+    #expect(failures.map(\.id).sorted() == ["long-running/open", "quick/failed-now", "quick/failed-without-end-time"])
+    #expect(failures.allSatisfy { $0.notificationContent.title == "Codex 任务失败" })
+    #expect(failures.allSatisfy { $0.notificationContent.threadIdentifier == $0.thread.id })
+}
+
+@MainActor
+@Test func mutedWaitsStillAppearInPendingSessions() async throws {
+    let suite = UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let preferences = NotificationPreferences(defaults: defaults)
+    preferences.setEnabled(false, for: .approval)
+    preferences.setEnabled(false, for: .answer)
+    var sent: [String] = []
+    let delivery = NotificationDelivery(preferences: preferences) { sent.append($0.content.title) }
+    let fixture = SessionFixture()
+    fixture.flags = ["waitingOnApproval", "waitingOnUserInput"]
+    var monitor = SessionMonitor(start: Date(timeIntervalSince1970: 100)) { notice in
+        let request = UNNotificationRequest(identifier: notice.id, content: notice.notificationContent, trigger: nil)
+        await delivery.submit(request, kind: notice.kind).value
+    }
+    let scan = try await monitor.scan(fixture, at: Date(timeIntervalSince1970: 102))
+    #expect(scan.pending.first?.reasons == [.approval, .answer])
+    #expect(sent == ["Codex 本轮已完成"])
 }

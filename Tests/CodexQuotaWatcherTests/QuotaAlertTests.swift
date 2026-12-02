@@ -19,14 +19,14 @@ private func snapshot(_ fiveHours: Int?, _ week: Int?, account: String? = "accou
     let first = alerts.observe(snapshot(10, 20))
     #expect(first.map(\.period) == [.fiveHours, .week])
     #expect(first.map(\.isLow) == [true, true])
-    first.forEach(alerts.accepted)
+    first.forEach(alerts.handled)
     #expect(alerts.observe(snapshot(nil, 0)).isEmpty)
     let restarted = QuotaAlerts(defaults: defaults)
     #expect(restarted.threshold(for: .week) == 20)
     #expect(restarted.observe(snapshot(3, 5)).isEmpty)
     let recovery = try #require(restarted.observe(snapshot(11, 20)).first)
     #expect(recovery.period == .fiveHours && !recovery.isLow)
-    restarted.accepted(recovery)
+    restarted.handled(recovery)
     #expect(restarted.observe(snapshot(80, 15)).isEmpty)
     #expect(restarted.observe(snapshot(8, 10)).map(\.period) == [.fiveHours])
     #expect(restarted.observe(snapshot(90, 90, account: "account-b")).isEmpty)
@@ -38,7 +38,7 @@ private func snapshot(_ fiveHours: Int?, _ week: Int?, account: String? = "accou
     defer { defaults.removePersistentDomain(forName: suite) }
     let alerts = QuotaAlerts(defaults: defaults)
     let original = try #require(alerts.observe(snapshot(9, nil)).first)
-    alerts.accepted(original)
+    alerts.handled(original)
     alerts.setThreshold(5, for: .fiveHours)
     #expect(alerts.observe(snapshot(9, nil)).isEmpty)
     #expect(alerts.observe(snapshot(4, nil)).count == 1)
@@ -48,6 +48,27 @@ private func snapshot(_ fiveHours: Int?, _ week: Int?, account: String? = "accou
     let weekly = try #require(alerts.observe(snapshot(nil, 0)).first)
     let restarted = QuotaAlerts(defaults: defaults)
     #expect(restarted.observe(snapshot(nil, 0)).count == 1)
-    alerts.accepted(weekly)
+    alerts.handled(weekly)
     #expect(QuotaAlerts(defaults: defaults).observe(snapshot(nil, 0)).isEmpty)
+}
+
+@MainActor
+@Test func recoveryOnlyPreferenceRemembersMutedLowAcrossRestart() async throws {
+    let suite = UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let preferences = NotificationPreferences(defaults: defaults)
+    preferences.setEnabled(false, for: .lowQuota)
+    var delivered: [String] = []
+    let delivery = NotificationDelivery(preferences: preferences) { delivered.append($0.content.title) }
+    let alerts = QuotaAlerts(defaults: defaults)
+    let low = try #require(alerts.observe(snapshot(7, nil)).first)
+    await delivery.submit(low.request, kind: low.kind, onHandled: { alerts.handled(low) }).value
+    #expect(delivered.isEmpty)
+
+    let restarted = QuotaAlerts(defaults: defaults)
+    let recovery = try #require(restarted.observe(snapshot(40, nil)).first)
+    await delivery.submit(recovery.request, kind: recovery.kind, onHandled: { restarted.handled(recovery) }).value
+    #expect(delivered == ["5 小时额度已恢复"])
+    #expect(QuotaAlerts(defaults: defaults).observe(snapshot(40, nil)).isEmpty)
 }

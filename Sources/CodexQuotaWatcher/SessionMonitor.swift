@@ -15,6 +15,16 @@ struct MonitoredTurn: Decodable {
     let id: String
     let status: String
     let completedAt: Int?
+    let startedAt: Int?
+
+    func endTime(previouslyActive: Bool, now: Int) -> Int? {
+        if status == "failed", completedAt == nil {
+            // A previously observed running turn has just failed. For a first sighting,
+            // its start time can still establish that the failure is recent.
+            return previouslyActive ? now : startedAt
+        }
+        return completedAt
+    }
 }
 
 private struct SessionItemEntry: Decodable {
@@ -37,7 +47,15 @@ private struct SessionItemEntry: Decodable {
 struct SessionNotice {
     let id: String
     let thread: MonitoredThread
-    let title: String
+    let kind: NotificationKind
+
+    var title: String {
+        switch kind {
+        case .answer: return "Codex 需要你回答"
+        case .completed: return "Codex 本轮已完成"
+        default: return "Codex " + kind.label
+        }
+    }
 }
 
 enum WaitReason: String, CaseIterable {
@@ -45,7 +63,7 @@ enum WaitReason: String, CaseIterable {
     case answer = "waitingOnUserInput"
 
     var label: String { self == .approval ? "等待审批" : "等待回答" }
-    var notificationTitle: String { self == .approval ? "Codex 等待审批" : "Codex 需要你回答" }
+    var notificationKind: NotificationKind { self == .approval ? .approval : .answer }
 }
 
 struct PendingSession: Equatable {
@@ -81,15 +99,21 @@ struct SessionEvents {
         waiting[thread.id] = flags.isEmpty ? nil : flags
         return new.sorted().compactMap { flag in
             guard let reason = WaitReason(rawValue: flag) else { return nil }
-            return SessionNotice(id: UUID().uuidString, thread: thread, title: reason.notificationTitle)
+            return SessionNotice(id: UUID().uuidString, thread: thread, kind: reason.notificationKind)
         }
     }
 
-    mutating func observe(_ turn: MonitoredTurn, in thread: MonitoredThread, since: Int) -> SessionNotice? {
-        guard turn.status == "completed", let time = turn.completedAt, time >= max(startedAt, since) else { return nil }
+    mutating func observe(_ turn: MonitoredTurn, in thread: MonitoredThread, endTime: Int?, since: Int) -> SessionNotice? {
+        guard let time = endTime, time >= max(startedAt, since) else { return nil }
+        let kind: NotificationKind
+        switch turn.status {
+        case "completed": kind = .completed
+        case "failed": kind = .failed
+        default: return nil
+        }
         let key = "\(thread.id)/\(turn.id)"
         guard observed.updateValue(time, forKey: key) == nil else { return nil }
-        return SessionNotice(id: key, thread: thread, title: "Codex 本轮已完成")
+        return SessionNotice(id: key, thread: thread, kind: kind)
     }
 
     fileprivate mutating func observe(_ entry: SessionItemEntry, in thread: MonitoredThread, since: Int) -> SessionNotice? {
@@ -98,7 +122,7 @@ struct SessionEvents {
               let time = entry.time, time >= max(startedAt, since) else { return nil }
         let key = "\(thread.id)/question/\(item.id)"
         guard observed.updateValue(time, forKey: key) == nil else { return nil }
-        return SessionNotice(id: key, thread: thread, title: "Codex 需要你回答")
+        return SessionNotice(id: key, thread: thread, kind: .answer)
     }
 
     mutating func prune(before cutoff: Int, retrySince: [String: Int], waitingIDs: Set<String>) {
@@ -201,7 +225,7 @@ struct SessionMonitor {
         retrySince = retrySince.filter { threads[$0.key] != nil }
         for thread in threads.values {
             let since = retrySince[thread.id] ?? cutoff
-            let history = try await scanTurns(socket, thread: thread, since: since)
+            let history = try await scanTurns(socket, thread: thread, since: since, now: now)
             if let error = history.error {
                 // The history API has used the same RPC code for missing threads and unrelated errors.
                 // Recheck membership before treating a failed history read as an archive/deletion race.
@@ -231,7 +255,7 @@ struct SessionMonitor {
         return result
     }
 
-    private mutating func scanTurns(_ socket: some SessionReading, thread: MonitoredThread, since cutoff: Int)
+    private mutating func scanTurns(_ socket: some SessionReading, thread: MonitoredThread, since cutoff: Int, now: Int)
         async throws -> (questions: [String: Bool], error: SessionRPCError?) {
         let previous = activeQuestions[thread.id] ?? [:]
         var questions: [String: Bool] = [:]
@@ -243,7 +267,8 @@ struct SessionMonitor {
             catch let error as SessionRPCError { return (previous.merging(questions) { _, new in new }, error) }
             for turn in page.data.reversed() {
                 let active = turn.status == "inProgress"
-                guard active || (turn.completedAt ?? 0) >= cutoff else { continue }
+                let endTime = turn.endTime(previouslyActive: previous[turn.id] != nil, now: now)
+                guard active || (endTime ?? 0) >= cutoff else { continue }
                 do {
                     let unresolved = try await scanQuestions(socket, thread: thread, turn: turn, since: cutoff,
                         needsHistory: active && previous[turn.id] == nil, previous: previous[turn.id] ?? false)
@@ -252,7 +277,7 @@ struct SessionMonitor {
                     failure = error
                     if active { questions[turn.id] = previous[turn.id] }
                 }
-                if let notice = events.observe(turn, in: thread, since: cutoff) { await notify(notice) }
+                if let notice = events.observe(turn, in: thread, endTime: endTime, since: cutoff) { await notify(notice) }
             }
             args["cursor"] = page.nextCursor
             if page.data.contains(where: { ($0.completedAt ?? cutoff) < cutoff }) { break }

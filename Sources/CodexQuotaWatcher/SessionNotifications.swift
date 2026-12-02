@@ -21,8 +21,9 @@ extension UNNotificationContent {
 
 @MainActor
 final class SessionNotifications: NSObject, UNUserNotificationCenterDelegate {
+    let preferences = NotificationPreferences()
     private let center = UNUserNotificationCenter.current()
-    private lazy var delivery = NotificationDelivery { [center] in try await center.add($0) }
+    private lazy var delivery = NotificationDelivery(preferences: preferences) { [center] in try await center.add($0) }
     private var monitor: Task<Void, Never>?
     private(set) var denied = false
     private(set) var permissionError = false
@@ -77,7 +78,7 @@ final class SessionNotifications: NSObject, UNUserNotificationCenterDelegate {
         // The pending-session menu also works when the user has disabled notification banners.
         monitor = Task { [weak self] in
             var observer = SessionMonitor { [weak self] event in
-                self?.submit(UNNotificationRequest(identifier: event.id, content: event.notificationContent, trigger: nil))
+                self?.submit(UNNotificationRequest(identifier: event.id, content: event.notificationContent, trigger: nil), kind: event.kind)
             }
             await observer.run { [weak self] result, issue in
                 self?.update(result, issue: issue)
@@ -100,9 +101,9 @@ final class SessionNotifications: NSObject, UNUserNotificationCenterDelegate {
         monitor = nil
     }
 
-    func submit(_ request: UNNotificationRequest, whileRelevant: @escaping () -> Bool = { true },
-                onSuccess: @escaping () -> Void = {}) {
-        if authorized { delivery.submit(request, whileRelevant: whileRelevant, onSuccess: onSuccess) }
+    func submit(_ request: UNNotificationRequest, kind: NotificationKind, whileRelevant: @escaping () -> Bool = { true },
+                onHandled: @escaping () -> Void = {}) {
+        if authorized { delivery.submit(request, kind: kind, whileRelevant: whileRelevant, onHandled: onHandled) }
     }
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,

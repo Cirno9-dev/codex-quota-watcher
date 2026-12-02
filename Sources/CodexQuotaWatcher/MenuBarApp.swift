@@ -1,5 +1,4 @@
 import AppKit
-import ServiceManagement
 
 @MainActor
 final class MenuBarApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
@@ -142,12 +141,11 @@ final class MenuBarApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             info(failure.localizedDescription, detail: detail)
         }
         menu.addItem(.separator())
+        addPendingSessions()
+        menu.addItem(.separator())
         if let snapshot { info("上次更新于 " + Self.dateText(snapshot.date)) }
         let refreshItem = action(refreshing ? "正在刷新…" : "立即刷新", #selector(refresh), key: "r")
         refreshItem.isEnabled = !refreshing
-        action("低额度提醒设置…", #selector(configureQuotaAlerts))
-        menu.addItem(.separator())
-        addPendingSessions()
         if let issue = notifications.monitorIssue { info(issue) }
         if let issue = notifications.deliveryIssue { info(issue) }
         if notifications.denied {
@@ -155,50 +153,23 @@ final class MenuBarApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         } else if notifications.permissionError {
             action("重新启用通知…", #selector(retryNotifications))
         }
-        let status = SMAppService.mainApp.status
-        let login = action("登录时启动", #selector(toggleLogin))
-        login.state = status == .enabled ? .on : (status == .requiresApproval ? .mixed : .off)
-        if status == .requiresApproval {
-            action("在系统设置中允许登录项…", #selector(openLoginSettings))
-        }
         menu.addItem(.separator())
+        action("设置…", #selector(openSettings), key: ",")
         action("退出 Codex 额度监视器", #selector(quit), key: "q")
     }
 
     private func checkQuotaAlerts(_ snapshot: Snapshot) {
         guard notifications.authorized else { return }
         for alert in quotaAlerts.observe(snapshot) {
-            notifications.submit(alert.request, whileRelevant: { [quotaAlerts] in quotaAlerts.isCurrent(alert) }) {
-                [quotaAlerts] in quotaAlerts.accepted(alert)
+            notifications.submit(alert.request, kind: alert.kind, whileRelevant: { [quotaAlerts] in quotaAlerts.isCurrent(alert) }) {
+                [quotaAlerts] in quotaAlerts.handled(alert)
             }
         }
     }
 
-    @objc private func configureQuotaAlerts() {
-        let alert = NSAlert()
-        alert.messageText = "低额度与恢复提醒"
-        alert.informativeText = "输入 1–99 的剩余百分比，0 表示关闭。额度降至阈值时提醒一次，回升至阈值以上时提醒恢复。"
-        let periods = QuotaPeriod.allCases
-        let fields = periods.map { NSTextField(string: String(quotaAlerts.threshold(for: $0))) }
-        let rows: [[NSView]] = zip(periods, fields).map { period, field in
-            field.widthAnchor.constraint(equalToConstant: 56).isActive = true
-            return [NSTextField(labelWithString: period.title), field, NSTextField(labelWithString: "%")]
-        }
-        let grid = NSGridView(views: rows)
-        grid.frame.size = grid.fittingSize
-        alert.accessoryView = grid
-        alert.addButton(withTitle: "保存")
-        alert.addButton(withTitle: "取消").keyEquivalent = "\u{1b}"
-        alert.window.initialFirstResponder = fields.first
-        while alert.runModal() == .alertFirstButtonReturn {
-            let values = fields.compactMap { Int($0.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)) }
-            guard values.count == fields.count, values.allSatisfy({ (0...99).contains($0) }) else {
-                alert.informativeText = "请输入 0 到 99 的整数。0 表示关闭该周期的提醒。"
-                continue
-            }
-            for (period, value) in zip(periods, values) { quotaAlerts.setThreshold(value, for: period) }
+    @objc private func openSettings() {
+        if editSettings(quotaAlerts: quotaAlerts, preferences: notifications.preferences) {
             refresh()
-            return
         }
     }
 
@@ -274,24 +245,6 @@ final class MenuBarApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return item
     }
 
-    @objc private func toggleLogin() {
-        let service = SMAppService.mainApp
-        do {
-            switch service.status {
-            case .enabled, .requiresApproval: try service.unregister()
-            default: try service.register()
-            }
-            if service.status == .requiresApproval { openLoginSettings() }
-        } catch {
-            let alert = NSAlert()
-            alert.messageText = "无法更改登录项"
-            alert.informativeText = "请将应用移到“应用程序”文件夹后再试。\n\(error.localizedDescription)"
-            alert.runModal()
-        }
-        renderMenu()
-    }
-
-    @objc private func openLoginSettings() { SMAppService.openSystemSettingsLoginItems() }
     @objc private func retryNotifications() { notifications.start() }
     @objc private func openNotificationSettings() {
         if let url = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension") {
