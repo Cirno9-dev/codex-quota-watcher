@@ -77,7 +77,7 @@ final class SessionNotifications: NSObject, UNUserNotificationCenterDelegate {
         guard monitor == nil else { return }
         // The pending-session menu also works when the user has disabled notification banners.
         monitor = Task { [weak self] in
-            var observer = SessionMonitor { [weak self] event in
+            var observer = SessionMonitor(defaults: .standard) { [weak self] event in
                 self?.submit(UNNotificationRequest(identifier: event.id, content: event.notificationContent, trigger: nil), kind: event.kind)
             }
             await observer.run { [weak self] result, issue in

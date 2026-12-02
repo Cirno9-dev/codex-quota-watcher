@@ -25,6 +25,8 @@ private final class SessionFixture: SessionReading {
     var extraTurns: [[String: Any]] = []
     var hasNewTurn = false
     var longTurnStatus = "inProgress"
+    var subsequentTurns: [[String: Any]] = []
+    var repliesByTurn: [String: [[String: Any]]] = [:]
     var lookupFindsThread = true
     var failingMethod: String?
     var isLoaded = true
@@ -58,9 +60,10 @@ private final class SessionFixture: SessionReading {
                     ["id": "cancelled", "status": "interrupted", "completedAt": 101],
                     ["id": "old", "status": "completed", "completedAt": 99]
                 ]
-            } else { rows = [["id": "open", "status": longTurnStatus]] }
+            } else { rows = subsequentTurns + [["id": "open", "status": longTurnStatus]] }
         case "thread/items/list":
-            rows = params["turnId"] as? String == "open" ? asyncQuestions : []
+            let turn = params["turnId"] as? String ?? ""
+            rows = turn == "open" ? asyncQuestions : (repliesByTurn[turn] ?? [])
         default:
             Issue.record("Unexpected method \(method)")
             throw WatcherError.incompatible
@@ -150,12 +153,24 @@ func distinguishesMissingThreadFromHistoryInterfaceFailure(_ method: String) asy
     #expect(archived.pending.isEmpty)
 }
 
-@Test func pendingRowsFollowLiveWaitsRepliesAndTurnCompletion() async throws {
+private func questionReply(_ item: String, index: Int, time: Int, answer: String = "已选择") throws -> [String: Any] {
+    let key = try JSONSerialization.data(withJSONObject: ["request_user_input_async", item, index])
+    let reply = [["questionItemId": String(decoding: key, as: UTF8.self), "answer": answer]]
+    let body = try JSONEncoder().encode(reply)
+    let text = "<send_user_message_question_reply>\n" + String(decoding: body, as: UTF8.self) + "\n</send_user_message_question_reply>"
+    return ["item": ["type": "userMessage", "id": UUID().uuidString, "content": [["type": "text", "text": text]]],
+            "completedAtMs": time * 1000]
+}
+
+@Test func pendingQuestionsSurviveDismissalUnloadingAndRestartUntilTheirOwnReplies() async throws {
     let fixture = SessionFixture()
     fixture.flags = ["waitingOnUserInput", "waitingOnApproval"]
+    let suite = UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
     var notices: [SessionNotice] = []
-    var monitor = SessionMonitor(start: Date(timeIntervalSince1970: 100)) { notices.append($0) }
     func at(_ time: Double) -> Date { Date(timeIntervalSince1970: time) }
+    var monitor = SessionMonitor(start: at(100), defaults: defaults) { notices.append($0) }
     let both = try await monitor.scan(fixture, at: at(101))
     #expect(both.pending.map(\.name) == ["整理项目笔记"])
     #expect(both.pending.first?.reasons == [.approval, .answer])
@@ -163,21 +178,50 @@ func distinguishesMissingThreadFromHistoryInterfaceFailure(_ method: String) asy
     fixture.flags = []
     fixture.longRunningTitle = nil
     let question: [String: Any] = ["item": ["id": "prompt", "type": "agentMessage", "delivery": "async",
-        "questions": [["title": "请选择"]]], "completedAtMs": 90_000]
+        "questions": [["title": "选择一"], ["title": "选择二"]]], "completedAtMs": 102_000]
     fixture.asyncQuestions = [question]
     let pending = try await monitor.scan(fixture, at: at(102))
     #expect(pending.pending.first?.reasons == [.answer])
     #expect(pending.pending.first?.name == "未命名会话")
-    #expect(!notices.contains { $0.id == "long-running/question/prompt" })
-
-    fixture.asyncQuestions.insert(["item": ["id": "reply", "type": "userMessage"], "completedAtMs": 103_000], at: 0)
-    let answered = try await monitor.scan(fixture, at: at(103))
-    #expect(answered.pending.isEmpty)
-    fixture.asyncQuestions = [question]
-    _ = try await monitor.scan(fixture, at: at(104))
+    let notice = try #require(notices.first { $0.id == "long-running/question/prompt" })
+    #expect(notice.notificationContent.sessionID(for: UNNotificationDismissActionIdentifier) == nil)
+    fixture.asyncQuestions.insert(["item": ["id": "other", "type": "userMessage",
+        "content": [["type": "text", "text": "另一条消息"]]], "completedAtMs": 103_000], at: 0)
+    #expect(try await monitor.scan(fixture, at: at(103)).pending.first?.reasons == [.answer])
     fixture.longTurnStatus = "completed"
-    let finished = try await monitor.scan(fixture, at: at(105))
-    #expect(finished.pending.isEmpty)
+    fixture.isLoaded = false
+    #expect(try await monitor.scan(fixture, at: at(140)).pending.first?.reasons == [.answer])
+    fixture.subsequentTurns = [["id": "later", "status": "completed", "completedAt": 160]]
+    fixture.repliesByTurn["later"] = [try questionReply("prompt", index: 0, time: 160),
+                                       try questionReply("prompt", index: 1, time: 158, answer: ""),
+                                       try questionReply("different", index: 1, time: 155)]
+    var restarted = SessionMonitor(start: at(200), defaults: defaults) { notices.append($0) }
+    #expect(try await restarted.scan(fixture, at: at(200)).pending.first?.reasons == [.answer])
+    fixture.subsequentTurns = [["id": "last", "status": "completed", "completedAt": 205]] + fixture.subsequentTurns
+    fixture.repliesByTurn["last"] = [try questionReply("prompt", index: 1, time: 205)]
+    #expect(try await restarted.scan(fixture, at: at(206)).pending.isEmpty)
+    #expect(try await restarted.scan(fixture, at: at(209)).pending.isEmpty)
+    #expect(notices.filter { $0.id == notice.id }.count == 1)
+}
+
+@Test func oldUnansweredQuestionSurvivesHistoryFailureWithoutReplayingItsBanner() async throws {
+    let fixture = SessionFixture()
+    fixture.flags = []
+    fixture.longTurnStatus = "completed"
+    fixture.asyncQuestions = [["item": ["id": "old-prompt", "type": "agentMessage",
+        "delivery": "async", "questions": [["title": "请选择"]]], "completedAtMs": 20_000]]
+    var notices: [SessionNotice] = []
+    func at(_ time: Double) -> Date { Date(timeIntervalSince1970: time) }
+    var monitor = SessionMonitor(start: at(100)) { notices.append($0) }
+    #expect(try await monitor.scan(fixture, at: at(100)).pending.first?.reasons == [.answer])
+    fixture.isLoaded = false
+    fixture.failingMethod = "thread/items/list"
+    let degraded = try await monitor.scan(fixture, at: at(150))
+    #expect(degraded.issue != nil && degraded.pending.first?.reasons == [.answer])
+    fixture.failingMethod = nil
+    fixture.asyncQuestions.insert(try questionReply("old-prompt", index: 0, time: 160), at: 0)
+    #expect(try await monitor.scan(fixture, at: at(200)).pending.isEmpty)
+    #expect(!notices.contains { $0.kind == .answer })
 }
 
 @Test func failedTurnsNotifyOnceAndSkipPastFailuresAndInterruptions() async throws {

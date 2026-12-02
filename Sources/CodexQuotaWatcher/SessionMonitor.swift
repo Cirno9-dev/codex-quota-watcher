@@ -30,10 +30,26 @@ struct MonitoredTurn: Decodable {
 private struct SessionItemEntry: Decodable {
     struct Item: Decodable {
         struct Question: Decodable {}
+        struct Input: Decodable {
+            let type: String
+            let text: String?
+        }
         let id: String
         let type: String
         let delivery: String?
         let questions: [Question]?
+        let content: [Input]?
+
+        private enum CodingKeys: String, CodingKey { case id, type, delivery, questions, content }
+
+        init(from decoder: Decoder) throws {
+            let values = try decoder.container(keyedBy: CodingKeys.self)
+            id = try values.decode(String.self, forKey: .id)
+            type = try values.decode(String.self, forKey: .type)
+            delivery = type == "agentMessage" ? try values.decodeIfPresent(String.self, forKey: .delivery) : nil
+            questions = delivery == "async" ? try values.decodeIfPresent([Question].self, forKey: .questions) : nil
+            content = type == "userMessage" ? try values.decodeIfPresent([Input].self, forKey: .content) : nil
+        }
     }
     let item: Item
     let startedAtMs: Int?
@@ -42,6 +58,49 @@ private struct SessionItemEntry: Decodable {
         item.type == "agentMessage" && item.delivery == "async" && item.questions?.isEmpty == false
     }
     var time: Int? { (completedAtMs ?? startedAtMs).map { $0 / 1000 } }
+}
+
+private struct QuestionID: Hashable, Codable {
+    let item: String
+    let index: Int
+}
+
+private struct QuestionChanges {
+    var asked: Set<QuestionID> = []
+    var answered: Set<QuestionID> = []
+
+    private struct Reply: Decodable {
+        let questionItemId: String
+        let answer: String?
+    }
+
+    mutating func observe(_ entry: SessionItemEntry, includeQuestion: Bool) {
+        let item = entry.item
+        if includeQuestion, entry.isQuestion, let questions = item.questions {
+            for index in questions.indices { asked.insert(QuestionID(item: item.id, index: index)) }
+        }
+        guard item.type == "userMessage" else { return }
+        let open = "<send_user_message_question_reply>", close = "</send_user_message_question_reply>"
+        for input in item.content ?? [] where input.type == "text" {
+            guard let text = input.text?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  text.hasPrefix(open), text.hasSuffix(close) else { continue }
+            let body = text.dropFirst(open.count).dropLast(close.count)
+            guard let replies = try? JSONDecoder().decode([Reply].self, from: Data(body.utf8)) else { continue }
+            for reply in replies where reply.answer?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false {
+                // Codex encodes the tool name, originating item ID and question index as a JSON tuple.
+                guard let parts = try? JSONSerialization.jsonObject(with: Data(reply.questionItemId.utf8)) as? [Any],
+                      parts.count == 3, parts[0] as? String == "request_user_input_async",
+                      let id = parts[1] as? String, let index = parts[2] as? Int else { continue }
+                answered.insert(QuestionID(item: id, index: index))
+            }
+        }
+    }
+}
+
+private struct UnansweredQuestions: Codable, Equatable {
+    let ids: Set<QuestionID>
+    // Replay from here after restarting to pick up replies received while the watcher was closed.
+    let since: Int
 }
 
 struct SessionNotice {
@@ -153,13 +212,21 @@ struct SessionMonitor {
     private var events: SessionEvents
     private var lastScan: Int
     private var retrySince: [String: Int] = [:]
-    private var activeQuestions: [String: [String: Bool]] = [:]
+    private var loadedTurns: [String: Set<String>] = [:]
+    private var unanswered: [String: UnansweredQuestions]
+    private let defaults: UserDefaults?
+    private static let questionsKey = "sessionMonitor.unansweredQuestions"
     private let notify: (SessionNotice) async -> Void
 
-    init(start: Date = Date(), notify: @escaping (SessionNotice) async -> Void) {
+    init(start: Date = Date(), defaults: UserDefaults? = nil, notify: @escaping (SessionNotice) async -> Void) {
         // Codex timestamps have one-second precision. Skip turns from before launch.
         lastScan = Int(start.timeIntervalSince1970.rounded(.up))
         events = SessionEvents(startedAt: lastScan)
+        self.defaults = defaults
+        unanswered = defaults?.data(forKey: Self.questionsKey).flatMap {
+            try? JSONDecoder().decode([String: UnansweredQuestions].self, from: $0)
+        } ?? [:]
+        retrySince = unanswered.mapValues(\.since)
         self.notify = notify
     }
 
@@ -212,96 +279,115 @@ struct SessionMonitor {
             loaded.formUnion(page.data)
             cursor = page.nextCursor
         } while cursor != nil
-        let missing = Array(loaded.union(retrySince.keys).subtracting(threads.keys))
+        let missing = Array(loaded.union(retrySince.keys).union(unanswered.keys).subtracting(threads.keys))
+        var lookupFilters = filters
+        // An ID can still exist after the user changes their default model provider.
+        lookupFilters["modelProviders"] = [String]()
         for start in stride(from: 0, to: missing.count, by: 100) {
-            var args = filters
+            var args = lookupFilters
             args["includedThreadIds"] = Array(missing[start..<min(start + 100, missing.count)])
-            let page: Page<MonitoredThread> = try await socket.request("thread/list", params: args)
-            for thread in page.data { threads[thread.id] = thread }
+            repeat {
+                let page: Page<MonitoredThread> = try await socket.request("thread/list", params: args)
+                for thread in page.data { threads[thread.id] = thread }
+                args["cursor"] = page.nextCursor
+            } while args["cursor"] != nil
         }
 
         var result = SessionScan()
-        var nextQuestions: [String: [String: Bool]] = [:]
-        retrySince = retrySince.filter { threads[$0.key] != nil }
+        var nextUnanswered = unanswered.filter { threads[$0.key] != nil }
+        var nextLoadedTurns: [String: Set<String>] = [:]
+        var nextRetry = retrySince.filter { threads[$0.key] != nil }
         for thread in threads.values {
             let since = retrySince[thread.id] ?? cutoff
-            let history = try await scanTurns(socket, thread: thread, since: since, now: now)
+            let history = try await scanTurns(socket, thread: thread, since: since, now: now, loaded: loaded.contains(thread.id))
             if let error = history.error {
                 // The history API has used the same RPC code for missing threads and unrelated errors.
                 // Recheck membership before treating a failed history read as an archive/deletion race.
-                var lookup = filters
+                var lookup = lookupFilters
                 lookup["includedThreadIds"] = [thread.id]
                 lookup["archived"] = false
                 let check: Page<MonitoredThread> = try await socket.request("thread/list", params: lookup)
                 guard check.data.contains(where: { $0.id == thread.id }) else {
-                    retrySince[thread.id] = nil
+                    nextRetry[thread.id] = nil
+                    nextUnanswered[thread.id] = nil
                     continue
                 }
                 result.issue = error.summary
-                retrySince[thread.id] = since
-            } else { retrySince[thread.id] = nil }
-
-            let questions = loaded.contains(thread.id) ? history.questions : [:]
-            if !questions.isEmpty { nextQuestions[thread.id] = questions }
+                nextRetry[thread.id] = since
+            } else { nextRetry[thread.id] = nil }
+            let before = unanswered[thread.id]?.ids ?? []
+            let remaining = before.union(history.changes.asked).subtracting(history.changes.answered)
+            if remaining != before {
+                let resumeFrom = nextRetry[thread.id] ?? (now - 10)
+                nextUnanswered[thread.id] = remaining.isEmpty ? nil : UnansweredQuestions(ids: remaining, since: resumeFrom)
+            }
+            if loaded.contains(thread.id) {
+                nextLoadedTurns[thread.id] = history.error == nil ? history.active : loadedTurns[thread.id]
+            }
             for notice in events.observe(thread) { await notify(notice) }
-            if let pending = PendingSession(thread, asyncQuestion: questions.values.contains(true)) {
+            if let pending = PendingSession(thread, asyncQuestion: nextUnanswered[thread.id] != nil) {
                 result.pending.append(pending)
             }
         }
         result.pending.sort { $0.name == $1.name ? $0.id < $1.id : $0.name < $1.name }
+        retrySince = nextRetry
         events.prune(before: cutoff, retrySince: retrySince, waitingIDs: Set(result.pending.map(\.id)))
-        activeQuestions = nextQuestions
+        loadedTurns = nextLoadedTurns
+        if nextUnanswered != unanswered {
+            unanswered = nextUnanswered
+            if unanswered.isEmpty { defaults?.removeObject(forKey: Self.questionsKey) }
+            else if let data = try? JSONEncoder().encode(unanswered) { defaults?.set(data, forKey: Self.questionsKey) }
+        }
         lastScan = now
         return result
     }
 
-    private mutating func scanTurns(_ socket: some SessionReading, thread: MonitoredThread, since cutoff: Int, now: Int)
-        async throws -> (questions: [String: Bool], error: SessionRPCError?) {
-        let previous = activeQuestions[thread.id] ?? [:]
-        var questions: [String: Bool] = [:]
+    private mutating func scanTurns(_ socket: some SessionReading, thread: MonitoredThread, since cutoff: Int, now: Int, loaded: Bool)
+        async throws -> (active: Set<String>, changes: QuestionChanges, error: SessionRPCError?) {
+        let previous = loadedTurns[thread.id]
+        var activeTurns: Set<String> = []
+        var changes = QuestionChanges()
         var failure: SessionRPCError?
         var args: [String: Any] = ["threadId": thread.id, "limit": 16, "itemsView": "notLoaded"]
         repeat {
             let page: Page<MonitoredTurn>
             do { page = try await socket.request("thread/turns/list", params: args) }
-            catch let error as SessionRPCError { return (previous.merging(questions) { _, new in new }, error) }
+            catch let error as SessionRPCError { return (activeTurns, changes, error) }
+            let newest = args["cursor"] == nil ? page.data.first?.id : nil
             for turn in page.data.reversed() {
                 let active = turn.status == "inProgress"
-                let endTime = turn.endTime(previouslyActive: previous[turn.id] != nil, now: now)
-                guard active || (endTime ?? 0) >= cutoff else { continue }
+                if active { activeTurns.insert(turn.id) }
+                let needsHistory = loaded && (active && previous?.contains(turn.id) != true
+                    || previous == nil && newest == turn.id)
+                let endTime = turn.endTime(previouslyActive: previous?.contains(turn.id) == true, now: now)
+                let checkForReply = newest == turn.id && unanswered[thread.id] != nil
+                guard needsHistory || active || checkForReply || (endTime ?? turn.startedAt ?? 0) >= cutoff else { continue }
                 do {
-                    let unresolved = try await scanQuestions(socket, thread: thread, turn: turn, since: cutoff,
-                        needsHistory: active && previous[turn.id] == nil, previous: previous[turn.id] ?? false)
-                    if active { questions[turn.id] = unresolved }
+                    try await scanQuestions(socket, thread: thread, turn: turn, since: cutoff,
+                                            needsHistory: needsHistory, changes: &changes)
                 } catch let error as SessionRPCError {
                     failure = error
-                    if active { questions[turn.id] = previous[turn.id] }
                 }
                 if let notice = events.observe(turn, in: thread, endTime: endTime, since: cutoff) { await notify(notice) }
             }
             args["cursor"] = page.nextCursor
             if page.data.contains(where: { ($0.completedAt ?? cutoff) < cutoff }) { break }
         } while args["cursor"] != nil
-        return (questions, failure)
+        return (activeTurns, changes, failure)
     }
 
     private mutating func scanQuestions(_ socket: some SessionReading, thread: MonitoredThread,
-        turn: MonitoredTurn, since cutoff: Int, needsHistory: Bool, previous: Bool) async throws -> Bool {
+        turn: MonitoredTurn, since cutoff: Int, needsHistory: Bool, changes: inout QuestionChanges) async throws {
         var args: [String: Any] = ["threadId": thread.id, "turnId": turn.id, "sortDirection": "desc",
                                    "limit": 8, "deferOutput": [:] as [String: Any]]
-        var unresolved: Bool?
         repeat {
             let page: Page<SessionItemEntry> = try await socket.request("thread/items/list", params: args)
-            for entry in page.data where unresolved == nil {
-                if entry.isQuestion { unresolved = true }
-                else if entry.item.type == "userMessage" { unresolved = false }
-            }
             for entry in page.data.reversed() {
+                changes.observe(entry, includeQuestion: needsHistory || (entry.time ?? 0) >= cutoff)
                 if let notice = events.observe(entry, in: thread, since: cutoff) { await notify(notice) }
             }
             args["cursor"] = page.nextCursor
-            if (!needsHistory || unresolved != nil), page.data.last?.time.map({ $0 < cutoff }) == true { break }
+            if !needsHistory, page.data.last?.time.map({ $0 < cutoff }) == true { break }
         } while args["cursor"] != nil
-        return unresolved ?? (args["cursor"] == nil ? false : previous)
     }
 }

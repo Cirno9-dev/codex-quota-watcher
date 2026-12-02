@@ -8,7 +8,7 @@
     <key>CFBundleDisplayName</key><string>Codex 额度监视器</string>
     <key>CFBundleIconFile</key><string>AppIcon.icns</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleVersion</key><string>18</string>
+    <key>CFBundleVersion</key><string>19</string>
     <key>CFBundleShortVersionString</key><string>1.0</string>
     <key>LSMinimumSystemVersion</key><string>13.0</string>
     <key>NSAppleEventsUsageDescription</key><string>在终端中打开指定的 Codex 命令行会话。</string>
