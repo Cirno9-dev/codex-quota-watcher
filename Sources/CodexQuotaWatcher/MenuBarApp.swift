@@ -4,6 +4,7 @@ import AppKit
 final class MenuBarApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let menu = NSMenu()
     private var item: NSStatusItem!
+    private var ring = QuotaRing()
     private var appearanceObservation: NSKeyValueObservation?
     private var timer: Timer?
     private var snapshot: Snapshot?
@@ -19,6 +20,7 @@ final class MenuBarApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.autoenablesItems = false
         menu.delegate = self
         item.menu = menu
+        item.button?.imagePosition = .imageOnly
         appearanceObservation = item.button?.observe(\.effectiveAppearance) { [weak self] _, _ in
             Task { @MainActor in self?.renderIcon() }
         }
@@ -95,15 +97,13 @@ final class MenuBarApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func renderIcon() {
         guard let button = item.button else { return }
         let remaining = snapshot?.limitingWindow?.remaining
-        button.image = QuotaRing.image(remaining: remaining, stale: failure != nil && remaining != nil,
-                                      appearance: button.effectiveAppearance)
-        button.imagePosition = .imageOnly
-        button.toolTip = "Codex · \(summary)"
-        button.setAccessibilityLabel("Codex 额度，\(summary)")
+        ring.update(button, remaining: remaining, stale: failure != nil && remaining != nil)
     }
 
     private func render() {
         renderIcon()
+        item.button?.toolTip = "Codex · \(summary)"
+        item.button?.setAccessibilityLabel("Codex 额度，\(summary)")
         renderMenu()
     }
 

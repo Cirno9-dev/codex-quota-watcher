@@ -1,7 +1,25 @@
 import AppKit
 import CoreText
 
-enum QuotaRing {
+struct QuotaRing {
+    private struct DisplayState: Equatable {
+        let remaining: Int?
+        let stale: Bool
+        let appearance: NSAppearance.Name
+    }
+
+    private var displayed: DisplayState?
+
+    @MainActor
+    mutating func update(_ button: NSButton, remaining: Int?, stale: Bool) {
+        let appearance = button.effectiveAppearance
+        let state = DisplayState(remaining: remaining, stale: stale, appearance: appearance.name)
+        // Setting the image can trigger another effectiveAppearance notification.
+        guard displayed != state else { return }
+        displayed = state
+        button.image = Self.image(remaining: remaining, stale: stale, appearance: appearance)
+    }
+
     private static let silver = NSColor(name: nil) { appearance in
         let darkMenuBar = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
         let shade: CGFloat = darkMenuBar ? 0.83 : 0.38

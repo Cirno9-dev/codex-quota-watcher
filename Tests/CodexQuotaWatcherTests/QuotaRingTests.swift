@@ -3,6 +3,34 @@ import Testing
 @testable import CodexQuotaWatcher
 
 @MainActor
+@Test func repeatedIconUpdatesOnlyReplaceTheImageWhenItsDisplayStateChanges() throws {
+    let button = NSButton(frame: .zero)
+    button.appearance = NSAppearance(named: .aqua)
+    var ring = QuotaRing()
+
+    func update(_ remaining: Int?, stale: Bool = false) throws -> NSImage {
+        ring.update(button, remaining: remaining, stale: stale)
+        return try #require(button.image)
+    }
+
+    let initial = try update(nil)
+    #expect(try update(nil) === initial)
+    let full = try update(100)
+    #expect(full !== initial)
+    let half = try update(50)
+    #expect(half !== full)
+    #expect(try update(50) === half)
+    let stale = try update(50, stale: true)
+    #expect(stale !== half)
+    button.appearance = NSAppearance(named: .darkAqua)
+    let dark = try update(50, stale: true)
+    #expect(dark !== stale)
+    #expect(try update(50, stale: true) === dark)
+    button.appearance = NSAppearance(named: .vibrantDark)
+    #expect(try update(50, stale: true) !== dark)
+}
+
+@MainActor
 @Test(arguments: [NSAppearance.Name.aqua, .darkAqua])
 func ringAndDigitsFollowMenuBarAppearance(_ name: NSAppearance.Name) throws {
     let appearance = try #require(NSAppearance(named: name))
